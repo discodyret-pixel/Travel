@@ -1,4 +1,5 @@
-<meta charset="utf-8">
+<!doctype html>
+<html lang="da"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rejsefeber</title>
 <style>
   :root{--bg:#0e1512;--panel:#14201b;--ink:#eef4f0;--muted:#8fa89c;--land:#243530;--land-line:#0e1512;--home:#ffd24a;--faelles:#2fd39a;--jakob:#4aa8ff;--kristian:#ff9d3c;}
   *{box-sizing:border-box}
@@ -42,7 +43,22 @@
   .country-glow{fill:#5a9e7c;stroke:#7ec4a3;stroke-width:.5;filter:drop-shadow(0 0 1.5px rgba(143,224,182,.4))}
   .micro-glow{filter:drop-shadow(0 0 1px rgba(126,196,163,.5))}
   @media(max-width:640px){#year{font-size:42px}#stats b{font-size:18px}#place{max-width:210px}#co2box{transform:scale(.8);right:4px}}
-</style>
+  #tabs{display:flex;gap:6px;margin:0 0 12px}
+  #tabs button{background:transparent;color:var(--muted);border:1px solid #2a3f38;border-radius:10px;padding:7px 16px;font-size:14px;font-weight:700}
+  #tabs button.active{background:var(--faelles);color:#04231a;border-color:var(--faelles)}
+  #globeStage{position:relative;background:radial-gradient(circle at 50% 45%,#16302b 0%,#0b1512 75%);border-radius:16px;overflow:hidden;border:1px solid #1d2c26;touch-action:none}
+  #globe{display:block;margin:0 auto;cursor:grab;max-width:100%}
+  #globe.drag{cursor:grabbing}
+  #gHud{position:absolute;left:16px;top:12px;pointer-events:none}
+  #gYearBig{font-size:48px;font-weight:800;line-height:.9;letter-spacing:-1.5px;text-shadow:0 2px 18px rgba(0,0,0,.6)}
+  #gStats{position:absolute;right:16px;top:14px;text-align:right;pointer-events:none}
+  #gStats b{font-size:22px;font-weight:800}#gStats span{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+  #gInfo{position:absolute;left:16px;bottom:12px;right:16px;font-size:14px;font-weight:600;pointer-events:none;min-height:20px;text-shadow:0 1px 8px #000}
+  #gControls{display:flex;align-items:center;gap:12px;margin-top:12px;flex-wrap:wrap}
+  #gControls label{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px}
+  #gYear{flex:1;min-width:180px;accent-color:var(--faelles)}
+  .hint{color:var(--muted);font-size:12px;margin:8px 0 0}
+</style></head><body>
 <div id="wrap">
   <h1>✈️ Vores rejser — fra og til København</h1>
   <p class="sub">Hver rejse starter og slutter i København. Byer inden i en tur hoppes igennem, og turen flyver hjem til sidst.</p>
@@ -52,6 +68,8 @@
     <span><span class="dot" style="background:var(--kristian)"></span>Kristian solo</span>
     <span><span class="dot" style="background:var(--home)"></span>København</span>
   </div>
+  <div id="tabs"><button class="active" data-t="map">Kort</button><button data-t="globe">Globus</button></div>
+  <div id="mapView">
   <div id="stage">
     <svg id="map" viewBox="0 0 960 500" preserveAspectRatio="xMidYMid meet"></svg>
     <div id="hud"><div id="year"></div><div id="place"></div><div id="who"></div></div>
@@ -67,6 +85,22 @@
     <button id="restart" class="ghost">⟲ Forfra</button>
     <select id="speed"><option value="1.6">0.6×</option><option value="1">1×</option><option value="0.6" selected>Hurtig</option><option value="0.35">Meget hurtig</option></select>
     <input id="scrub" type="range" min="0" max="0" value="0">
+  </div>
+  </div>
+  <div id="globeView" style="display:none">
+    <div id="globeStage">
+      <canvas id="globe"></canvas>
+      <div id="gHud"><div id="gYearBig"></div></div>
+      <div id="gStats"><div class="statblock"><b id="gTrips">0</b><span>Rejser</span></div><div class="statblock"><b id="gCountries">0</b><span>Lande</span></div></div>
+      <div id="gInfo"></div>
+    </div>
+    <div id="gControls">
+      <button id="gPlay">▶ Afspil år</button>
+      <label><input type="checkbox" id="gAuto" checked> Auto-rotér</label>
+      <label>Til og med <b id="gYearLbl"></b></label>
+      <input id="gYear" type="range" min="1990" max="2027" value="2027">
+    </div>
+    <p class="hint">Træk for at dreje · scroll/knib for at zoome · tryk på et land for at se antal ture.</p>
   </div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
@@ -265,6 +299,79 @@ d3.json("https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json").then(w
   const feats=topojson.feature(world,world.objects.countries).features.filter(f=>f.properties.name!=="Antarctica");
   gLand.selectAll("path").data(feats).join("path").attr("class","land").attr("d",path);
   window.__countryFeats=feats;
+  window.__initGlobe&&window.__initGlobe();
   drawStatic(0);drawIceberg(0);setTimeout(play,500);
 }).catch(()=>{document.getElementById("place").textContent="Kunne ikke hente kortdata – prøv at genindlæse.";});
 </script>
+
+<script>
+(function(){
+const cv=document.getElementById("globe"),ctx=cv.getContext("2d"),stage=document.getElementById("globeStage");
+const yearSl=document.getElementById("gYear"),yearLbl=document.getElementById("gYearLbl"),yearBig=document.getElementById("gYearBig"),
+  gTrips=document.getElementById("gTrips"),gCountries=document.getElementById("gCountries"),info=document.getElementById("gInfo"),
+  autoCb=document.getElementById("gAuto"),playBtn=document.getElementById("gPlay");
+const NE=n=>window.__NAME2NE[n]||n;
+const DA={};Object.keys(window.__NAME2NE).forEach(d=>{const e=window.__NAME2NE[d];if(d!=="Vatikanet"&&!DA[e])DA[e]=d;});
+const proj=d3.geoOrthographic().clipAngle(90).precision(.4),path=d3.geoPath(proj,ctx),grat=d3.geoGraticule10();
+let W=600,R=270,k=1,rot=[-HOME[0],-38],dragging=false,moved=0,last=null,visible=false,raf=null,playT=null,yr=+yearSl.value,vis=new Set(),visDots=[];
+function size(){W=Math.max(280,Math.min(stage.clientWidth,720));R=W/2*.9;const d=window.devicePixelRatio||1;cv.width=W*d;cv.height=W*d;cv.style.width=W+"px";cv.style.height=W+"px";ctx.setTransform(d,0,0,d,0,0);}
+function stats(){const seen=new Set();let trips=0;vis=new Set();
+  J.forEach(j=>{if(j.y>yr)return;if(j.y>=2004)trips++;j.stops.forEach(s=>{seen.add(s[3]||s[0]);if(s[3])vis.add(NE(s[3]));});});
+  visDots=Object.keys(window.__MICRO_DOTS).filter(n=>{for(const j of J){if(j.y<=yr&&j.stops.some(s=>s[3]===n))return true}return false});
+  gTrips.textContent=trips;gCountries.textContent=seen.size;yearLbl.textContent=yr;yearBig.textContent=yr;}
+function front(p){return d3.geoDistance([-rot[0],-rot[1]],p)<Math.PI/2-.02;}
+function draw(){
+  const feats=window.__countryFeats;if(!feats)return;
+  proj.scale(R*k).translate([W/2,W/2]).rotate(rot);
+  ctx.clearRect(0,0,W,W);
+  const g=ctx.createRadialGradient(W/2,W/2,R*k*.95,W/2,W/2,R*k*1.12);g.addColorStop(0,"rgba(126,196,163,.22)");g.addColorStop(1,"rgba(126,196,163,0)");
+  ctx.fillStyle=g;ctx.beginPath();ctx.arc(W/2,W/2,R*k*1.12,0,7);ctx.fill();
+  ctx.beginPath();path({type:"Sphere"});ctx.fillStyle="#0c2630";ctx.fill();
+  ctx.beginPath();path(grat);ctx.strokeStyle="rgba(255,255,255,.05)";ctx.lineWidth=.5;ctx.stroke();
+  ctx.lineWidth=.5;ctx.strokeStyle="#0e1512";
+  for(const f of feats){ctx.beginPath();path(f);ctx.fillStyle=vis.has(f.properties.name)?"#4a9a78":"#243530";ctx.fill();ctx.stroke();}
+  for(const n of visDots){const p=window.__MICRO_DOTS[n];if(!front(p))continue;const q=proj(p);ctx.beginPath();ctx.arc(q[0],q[1],3,0,7);ctx.fillStyle="#4a9a78";ctx.fill();}
+  ctx.lineCap="round";
+  for(const j of J){if(j.y>yr)continue;ctx.strokeStyle=COL[j.hvem]||COL["Fælles"];ctx.globalAlpha=j.y===yr?.95:.5;ctx.lineWidth=j.y===yr?1.8:1.1;
+    let prev=HOME;for(const s of j.stops.concat([["",HOME[0],HOME[1]]])){const to=[s[1],s[2]];ctx.beginPath();path({type:"LineString",coordinates:[prev,to]});ctx.stroke();prev=to;}}
+  ctx.globalAlpha=1;
+  for(const j of J){if(j.y>yr)continue;ctx.fillStyle=COL[j.hvem]||COL["Fælles"];
+    for(const s of j.stops){const p=[s[1],s[2]];if(!front(p))continue;const q=proj(p);ctx.beginPath();ctx.arc(q[0],q[1],2.2,0,7);ctx.fill();}}
+  const h=proj(HOME);if(front(HOME)){ctx.beginPath();ctx.arc(h[0],h[1],4.5,0,7);ctx.fillStyle="#ffd24a";ctx.fill();ctx.strokeStyle="#0e1512";ctx.lineWidth=1.4;ctx.stroke();}
+  ctx.beginPath();path({type:"Sphere"});ctx.strokeStyle="rgba(143,224,182,.35)";ctx.lineWidth=1;ctx.stroke();
+}
+function loop(){if(!visible)return;if(autoCb.checked&&!dragging)rot[0]+=.15;draw();raf=requestAnimationFrame(loop);}
+function start(){if(visible)return;visible=true;size();stats();loop();}
+function stopG(){visible=false;if(raf)cancelAnimationFrame(raf);stopPlay();}
+function stopPlay(){if(playT){clearInterval(playT);playT=null;}playBtn.textContent="▶ Afspil år";}
+function pos(e){const r=cv.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top];}
+cv.addEventListener("pointerdown",e=>{dragging=true;moved=0;last=pos(e);cv.setPointerCapture(e.pointerId);cv.classList.add("drag");});
+cv.addEventListener("pointermove",e=>{if(!dragging)return;const p=pos(e),dx=p[0]-last[0],dy=p[1]-last[1];moved+=Math.abs(dx)+Math.abs(dy);
+  const f=57.3/(R*k);rot[0]+=dx*f;rot[1]=Math.max(-90,Math.min(90,rot[1]-dy*f));last=p;if(!autoCb.checked)draw();});
+cv.addEventListener("pointerup",e=>{dragging=false;cv.classList.remove("drag");if(moved<5)pick(pos(e));});
+cv.addEventListener("pointercancel",()=>{dragging=false;cv.classList.remove("drag");});
+cv.addEventListener("wheel",e=>{e.preventDefault();k=Math.max(.8,Math.min(4,k*Math.exp(-e.deltaY*.0015)));draw();},{passive:false});
+function pick(p){const ll=proj.invert(p);if(!ll||isNaN(ll[0])){info.textContent="";return;}
+  const f=window.__countryFeats.find(f=>d3.geoContains(f,ll));if(!f){info.textContent="";return;}
+  const ne=f.properties.name,da=DA[ne]||ne;const ys=[];
+  J.forEach(j=>{if(j.y<=yr&&j.stops.some(s=>s[3]&&NE(s[3])===ne))ys.push(j.y);});
+  info.textContent=ys.length?da+" — "+ys.length+(ys.length===1?" tur":" ture")+" ("+Math.min(...ys)+(Math.max(...ys)!==Math.min(...ys)?"–"+Math.max(...ys):"")+")":da+" — ikke besøgt endnu";}
+yearSl.oninput=()=>{yr=+yearSl.value;stats();info.textContent="";draw();};
+autoCb.onchange=()=>{};
+playBtn.onclick=()=>{if(playT){stopPlay();return;}
+  if(yr>=+yearSl.max){yr=+yearSl.min;yearSl.value=yr;}
+  playBtn.textContent="⏸ Pause";stats();
+  playT=setInterval(()=>{if(yr>=+yearSl.max){stopPlay();return;}yr++;yearSl.value=yr;stats();},650);};
+window.addEventListener("resize",()=>{if(visible){size();draw();}});
+window.__initGlobe=function(){stats();if(visible)draw();};
+// tabs
+document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll("#tabs button").forEach(x=>x.classList.toggle("active",x===b));
+  const g=b.dataset.t==="globe";
+  document.getElementById("mapView").style.display=g?"none":"";
+  document.getElementById("globeView").style.display=g?"":"none";
+  if(g){stop();start();}else stopG();});
+if(window.__countryFeats)window.__initGlobe();
+})();
+</script>
+</body></html>
