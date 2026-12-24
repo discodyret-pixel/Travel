@@ -51,6 +51,9 @@
   #globe.drag{cursor:grabbing}
   #gHud{position:absolute;left:16px;top:12px;pointer-events:none}
   #gYearBig{font-size:48px;font-weight:800;line-height:.9;letter-spacing:-1.5px;text-shadow:0 2px 18px rgba(0,0,0,.6)}
+  #gPlace{font-size:15px;font-weight:600;margin-top:4px;min-height:20px;max-width:300px;text-shadow:0 1px 8px #000}
+  #gWho{font-size:12px;font-weight:700;margin-top:2px;min-height:15px;letter-spacing:.3px}
+  #gSpeed{background:transparent;color:var(--ink);border:1px solid #2a3f38;border-radius:8px;padding:7px 10px;font-size:13px}
   #gStats{position:absolute;right:16px;top:14px;text-align:right;pointer-events:none}
   #gStats b{font-size:22px;font-weight:800}#gStats span{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
   #gInfo{position:absolute;left:16px;bottom:12px;right:16px;font-size:14px;font-weight:600;pointer-events:none;min-height:20px;text-shadow:0 1px 8px #000}
@@ -90,17 +93,19 @@
   <div id="globeView" style="display:none">
     <div id="globeStage">
       <canvas id="globe"></canvas>
-      <div id="gHud"><div id="gYearBig"></div></div>
+      <div id="gHud"><div id="gYearBig"></div><div id="gPlace"></div><div id="gWho"></div></div>
       <div id="gStats"><div class="statblock"><b id="gTrips">0</b><span>Rejser</span></div><div class="statblock"><b id="gCountries">0</b><span>Lande</span></div></div>
       <div id="gInfo"></div>
     </div>
     <div id="gControls">
-      <button id="gPlay">▶ Afspil år</button>
+      <button id="gPlay">▶ Afspil</button>
+      <button id="gRestart" class="ghost">⟲ Forfra</button>
+      <select id="gSpeed"><option value="0.5">0.5×</option><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option><option value="8">8×</option></select>
+      <label><input type="checkbox" id="gFollow" checked> Følg flyet</label>
       <label><input type="checkbox" id="gAuto" checked> Auto-rotér</label>
-      <label>Til og med <b id="gYearLbl"></b></label>
-      <input id="gYear" type="range" min="1990" max="2027" value="2027">
     </div>
-    <p class="hint">Træk for at dreje · scroll/knib for at zoome · tryk på et land for at se antal ture.</p>
+    <div id="gControls2" style="display:flex;align-items:center;gap:12px;margin-top:10px;flex-wrap:wrap"><label style="font-size:13px;color:var(--muted)">Til og med <b id="gYearLbl"></b></label><input id="gYear" type="range" min="1990" max="2027" value="2027" style="flex:1;min-width:180px;accent-color:var(--faelles)"></div>
+    <p class="hint">Træk for at dreje · scroll/knib for at zoome · tryk på et land for at se antal ture · Afspil flyver turene en ad gangen.</p>
   </div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
@@ -307,19 +312,41 @@ d3.json("https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json").then(w
 <script>
 (function(){
 const cv=document.getElementById("globe"),ctx=cv.getContext("2d"),stage=document.getElementById("globeStage");
-const yearSl=document.getElementById("gYear"),yearLbl=document.getElementById("gYearLbl"),yearBig=document.getElementById("gYearBig"),
-  gTrips=document.getElementById("gTrips"),gCountries=document.getElementById("gCountries"),info=document.getElementById("gInfo"),
-  autoCb=document.getElementById("gAuto"),playBtn=document.getElementById("gPlay");
+const $=id=>document.getElementById(id);
+const yearSl=$("gYear"),yearLbl=$("gYearLbl"),yearBig=$("gYearBig"),placeEl=$("gPlace"),whoEl=$("gWho"),gTrips=$("gTrips"),gCountries=$("gCountries"),info=$("gInfo"),
+  autoCb=$("gAuto"),followCb=$("gFollow"),playBtn=$("gPlay"),restartBtn=$("gRestart"),speedSel=$("gSpeed");
 const NE=n=>window.__NAME2NE[n]||n;
 const DA={};Object.keys(window.__NAME2NE).forEach(d=>{const e=window.__NAME2NE[d];if(d!=="Vatikanet"&&!DA[e])DA[e]=d;});
 const proj=d3.geoOrthographic().clipAngle(90).precision(.4),path=d3.geoPath(proj,ctx),grat=d3.geoGraticule10();
-let W=600,R=270,k=1,rot=[-HOME[0],-38],dragging=false,moved=0,last=null,visible=false,raf=null,playT=null,yr=+yearSl.value,vis=new Set(),visDots=[];
+const pts=j=>[HOME,...j.stops.map(s=>[s[1],s[2]]),HOME];
+const legDeg=(a,b)=>d3.geoDistance(a,b)*180/Math.PI;
+const legDur=(a,b)=>Math.min(2400,Math.max(450,legDeg(a,b)*13));
+let W=600,R=270,k=1,rot=[-HOME[0],-38],dragging=false,moved=0,last=null,visible=false,raf=null,lastT=0;
+let yr=+yearSl.value,vis=new Set(),visDots=[];
+let anim=null,playing=false; // anim={ji,li,ph:"fly"|"wait",el,dur}
 function size(){W=Math.max(280,Math.min(stage.clientWidth,720));R=W/2*.9;const d=window.devicePixelRatio||1;cv.width=W*d;cv.height=W*d;cv.style.width=W+"px";cv.style.height=W+"px";ctx.setTransform(d,0,0,d,0,0);}
-function stats(){const seen=new Set();let trips=0;vis=new Set();
-  J.forEach(j=>{if(j.y>yr)return;if(j.y>=2004)trips++;j.stops.forEach(s=>{seen.add(s[3]||s[0]);if(s[3])vis.add(NE(s[3]));});});
-  visDots=Object.keys(window.__MICRO_DOTS).filter(n=>{for(const j of J){if(j.y<=yr&&j.stops.some(s=>s[3]===n))return true}return false});
-  gTrips.textContent=trips;gCountries.textContent=seen.size;yearLbl.textContent=yr;yearBig.textContent=yr;}
+// hvilke stop er "naaet" for rejse k
+function reachedStops(k){ if(!anim) return J[k].y<=yr?J[k].stops.length:0;
+  if(k<anim.ji) return J[k].stops.length; if(k>anim.ji) return 0;
+  return Math.min(J[k].stops.length,anim.li); } // li legs afsluttet = li stop naaet (HOME-ben efter sidste stop taeller ikke)
+function stats(){const seen=new Set();let trips=0;vis=new Set();const dots=new Set();
+  J.forEach((j,kk)=>{const n=reachedStops(kk);if(n===0&&!(anim&&kk===anim.ji))return;
+    if(j.y>=2004&&(!anim||kk<anim.ji||n>0))trips++;
+    j.stops.slice(0,n).forEach(s=>{seen.add(s[3]||s[0]);if(s[3]){vis.add(NE(s[3]));if(window.__MICRO_DOTS[s[3]])dots.add(s[3]);}});});
+  visDots=[...dots];gTrips.textContent=trips;gCountries.textContent=seen.size;
+  const J0=anim?J[Math.min(anim.ji,J.length-1)]:null;
+  yearBig.textContent=J0?J0.y:yr;yearLbl.textContent=J0?J0.y:yr;if(J0)yearSl.value=J0.y;
+  if(J0){const col=COL[J0.hvem]||COL["Fælles"];const p=pts(J0);let nm=J0.name;
+    if(anim.ph==="wait"&&anim.li>0&&anim.li<p.length-1)nm=J0.stops[anim.li-1][0];
+    placeEl.textContent=nm;placeEl.style.color=col;whoEl.textContent=(J0.m?J0.m+" · ":"")+J0.hvem.toUpperCase();whoEl.style.color=col;}
+  else{placeEl.textContent="";whoEl.textContent="";}}
 function front(p){return d3.geoDistance([-rot[0],-rot[1]],p)<Math.PI/2-.02;}
+function planeAt(p,q,col){ if(!front(p))return;const a=proj(p),b=proj(q);const ang=Math.atan2(a[1]-b[1],a[0]-b[0]);
+  ctx.save();ctx.translate(a[0],a[1]);ctx.rotate(ang);ctx.beginPath();ctx.moveTo(8,0);ctx.lineTo(-5,5);ctx.lineTo(-2.5,0);ctx.lineTo(-5,-5);ctx.closePath();
+  ctx.shadowColor=col;ctx.shadowBlur=10;ctx.fillStyle="#fff";ctx.fill();ctx.shadowBlur=0;ctx.strokeStyle="#0e1512";ctx.lineWidth=1;ctx.stroke();ctx.restore();}
+function curPos(){ if(!anim)return null;const J0=J[anim.ji],p=pts(J0);const a=p[anim.li];
+  if(anim.ph==="fly"){const b=p[anim.li+1],t=Math.min(1,anim.el/anim.dur),ip=d3.geoInterpolate(a,b);return {pos:ip(t),prev:ip(Math.max(0,t-.03)),a,t,ip};}
+  return {pos:a,prev:a,a,t:0};}
 function draw(){
   const feats=window.__countryFeats;if(!feats)return;
   proj.scale(R*k).translate([W/2,W/2]).rotate(rot);
@@ -332,39 +359,59 @@ function draw(){
   for(const f of feats){ctx.beginPath();path(f);ctx.fillStyle=vis.has(f.properties.name)?"#4a9a78":"#243530";ctx.fill();ctx.stroke();}
   for(const n of visDots){const p=window.__MICRO_DOTS[n];if(!front(p))continue;const q=proj(p);ctx.beginPath();ctx.arc(q[0],q[1],3,0,7);ctx.fillStyle="#4a9a78";ctx.fill();}
   ctx.lineCap="round";
-  for(const j of J){if(j.y>yr)continue;ctx.strokeStyle=COL[j.hvem]||COL["Fælles"];ctx.globalAlpha=j.y===yr?.95:.5;ctx.lineWidth=j.y===yr?1.8:1.1;
-    let prev=HOME;for(const s of j.stops.concat([["",HOME[0],HOME[1]]])){const to=[s[1],s[2]];ctx.beginPath();path({type:"LineString",coordinates:[prev,to]});ctx.stroke();prev=to;}}
+  const cur=anim?anim.ji:-1;
+  J.forEach((j,kk)=>{ const full=anim?kk<cur:j.y<=yr; if(!full)return;
+    ctx.strokeStyle=COL[j.hvem]||COL["Fælles"];ctx.globalAlpha=(!anim&&j.y===yr)?.95:.5;ctx.lineWidth=(!anim&&j.y===yr)?1.8:1.1;
+    const p=pts(j);for(let i=0;i<p.length-1;i++){ctx.beginPath();path({type:"LineString",coordinates:[p[i],p[i+1]]});ctx.stroke();}});
   ctx.globalAlpha=1;
-  for(const j of J){if(j.y>yr)continue;ctx.fillStyle=COL[j.hvem]||COL["Fælles"];
-    for(const s of j.stops){const p=[s[1],s[2]];if(!front(p))continue;const q=proj(p);ctx.beginPath();ctx.arc(q[0],q[1],2.2,0,7);ctx.fill();}}
+  if(anim&&cur<J.length){const j=J[cur],p=pts(j),col=COL[j.hvem]||COL["Fælles"];ctx.strokeStyle=col;ctx.lineWidth=2.2;ctx.globalAlpha=.95;
+    for(let i=0;i<anim.li&&i<p.length-1;i++){ctx.beginPath();path({type:"LineString",coordinates:[p[i],p[i+1]]});ctx.stroke();}
+    const cp=curPos();if(cp&&anim.ph==="fly"&&cp.t>0){ctx.beginPath();path({type:"LineString",coordinates:[cp.a,cp.pos]});ctx.stroke();}
+    ctx.globalAlpha=1;}
+  // pins
+  J.forEach((j,kk)=>{const n=reachedStops(kk);if(!n)return;ctx.fillStyle=COL[j.hvem]||COL["Fælles"];
+    for(let i=0;i<n;i++){const s=j.stops[i],pp=[s[1],s[2]];if(!front(pp))continue;const q=proj(pp);ctx.beginPath();ctx.arc(q[0],q[1],2.2,0,7);ctx.fill();}});
   const h=proj(HOME);if(front(HOME)){ctx.beginPath();ctx.arc(h[0],h[1],4.5,0,7);ctx.fillStyle="#ffd24a";ctx.fill();ctx.strokeStyle="#0e1512";ctx.lineWidth=1.4;ctx.stroke();}
+  if(anim&&cur<J.length){const cp=curPos();if(cp)planeAt(cp.pos,cp.prev,COL[J[cur].hvem]||COL["Fælles"]);}
   ctx.beginPath();path({type:"Sphere"});ctx.strokeStyle="rgba(143,224,182,.35)";ctx.lineWidth=1;ctx.stroke();
 }
-function loop(){if(!visible)return;if(autoCb.checked&&!dragging)rot[0]+=.15;draw();raf=requestAnimationFrame(loop);}
-function start(){if(visible)return;visible=true;size();stats();loop();}
-function stopG(){visible=false;if(raf)cancelAnimationFrame(raf);stopPlay();}
-function stopPlay(){if(playT){clearInterval(playT);playT=null;}playBtn.textContent="▶ Afspil år";}
+function startAnim(ji){anim={ji,li:0,ph:"fly",el:0,dur:0};const p=pts(J[ji]);anim.dur=legDur(p[0],p[1]);}
+function step(dt){ if(!playing||!anim)return;
+  anim.el+=dt*(+speedSel.value);
+  const J0=J[anim.ji],p=pts(J0),legs=p.length-1;
+  if(anim.ph==="fly"){ if(anim.el>=anim.dur){anim.li++;anim.el=0;anim.ph="wait";anim.dur=anim.li>=legs?500:220;stats();} }
+  else if(anim.el>=anim.dur){
+    if(anim.li>=legs){ if(anim.ji+1>=J.length){finish();return;} anim.ji++;anim.li=0;stats(); }
+    anim.ph="fly";anim.el=0;const q=pts(J[anim.ji]);anim.dur=legDur(q[anim.li],q[anim.li+1]);if(anim.li===0)stats();}
+  if(followCb.checked&&anim){const cp=curPos();if(cp){let tl=-cp.pos[0],tb=Math.max(-65,Math.min(65,-cp.pos[1]*.85));
+      let d=((tl-rot[0]+540)%360)-180;const f=1-Math.exp(-dt*.0035);rot[0]+=d*f;rot[1]+=(tb-rot[1])*f;}}
+}
+function finish(){playing=false;playBtn.textContent="▶ Afspil";anim=null;yr=+yearSl.max;yearSl.value=yr;stats();}
+function loop(now){if(!visible)return;const dt=Math.min(100,now-(lastT||now));lastT=now;
+  if(playing)step(dt);else if(autoCb.checked&&!dragging)rot[0]+=.15;
+  draw();raf=requestAnimationFrame(loop);}
+function start(){if(visible)return;visible=true;size();stats();lastT=0;raf=requestAnimationFrame(loop);}
+function stopG(){visible=false;if(raf)cancelAnimationFrame(raf);playing=false;playBtn.textContent=anim?"▶ Fortsæt":"▶ Afspil";}
 function pos(e){const r=cv.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top];}
 cv.addEventListener("pointerdown",e=>{dragging=true;moved=0;last=pos(e);cv.setPointerCapture(e.pointerId);cv.classList.add("drag");});
 cv.addEventListener("pointermove",e=>{if(!dragging)return;const p=pos(e),dx=p[0]-last[0],dy=p[1]-last[1];moved+=Math.abs(dx)+Math.abs(dy);
-  const f=57.3/(R*k);rot[0]+=dx*f;rot[1]=Math.max(-90,Math.min(90,rot[1]-dy*f));last=p;if(!autoCb.checked)draw();});
+  const f=57.3/(R*k);rot[0]+=dx*f;rot[1]=Math.max(-90,Math.min(90,rot[1]-dy*f));last=p;});
 cv.addEventListener("pointerup",e=>{dragging=false;cv.classList.remove("drag");if(moved<5)pick(pos(e));});
 cv.addEventListener("pointercancel",()=>{dragging=false;cv.classList.remove("drag");});
-cv.addEventListener("wheel",e=>{e.preventDefault();k=Math.max(.8,Math.min(4,k*Math.exp(-e.deltaY*.0015)));draw();},{passive:false});
+cv.addEventListener("wheel",e=>{e.preventDefault();k=Math.max(.8,Math.min(4,k*Math.exp(-e.deltaY*.0015)));},{passive:false});
 function pick(p){const ll=proj.invert(p);if(!ll||isNaN(ll[0])){info.textContent="";return;}
   const f=window.__countryFeats.find(f=>d3.geoContains(f,ll));if(!f){info.textContent="";return;}
   const ne=f.properties.name,da=DA[ne]||ne;const ys=[];
-  J.forEach(j=>{if(j.y<=yr&&j.stops.some(s=>s[3]&&NE(s[3])===ne))ys.push(j.y);});
+  J.forEach((j,kk)=>{const n=reachedStops(kk);if(n&&j.stops.slice(0,n).some(s=>s[3]&&NE(s[3])===ne))ys.push(j.y);});
   info.textContent=ys.length?da+" — "+ys.length+(ys.length===1?" tur":" ture")+" ("+Math.min(...ys)+(Math.max(...ys)!==Math.min(...ys)?"–"+Math.max(...ys):"")+")":da+" — ikke besøgt endnu";}
-yearSl.oninput=()=>{yr=+yearSl.value;stats();info.textContent="";draw();};
-autoCb.onchange=()=>{};
-playBtn.onclick=()=>{if(playT){stopPlay();return;}
-  if(yr>=+yearSl.max){yr=+yearSl.min;yearSl.value=yr;}
-  playBtn.textContent="⏸ Pause";stats();
-  playT=setInterval(()=>{if(yr>=+yearSl.max){stopPlay();return;}yr++;yearSl.value=yr;stats();},650);};
-window.addEventListener("resize",()=>{if(visible){size();draw();}});
-window.__initGlobe=function(){stats();if(visible)draw();};
-// tabs
+yearSl.oninput=()=>{playing=false;anim=null;playBtn.textContent="▶ Afspil";yr=+yearSl.value;info.textContent="";stats();};
+playBtn.onclick=()=>{
+  if(playing){playing=false;playBtn.textContent="▶ Fortsæt";return;}
+  if(!anim){const mn=+yearSl.min;let i=yr<=mn?0:J.findIndex(j=>j.y>yr);if(i<0)i=0;startAnim(i);stats();}
+  playing=true;playBtn.textContent="⏸ Pause";info.textContent="";};
+restartBtn.onclick=()=>{yr=+yearSl.min;yearSl.value=yr;startAnim(0);stats();playing=true;playBtn.textContent="⏸ Pause";info.textContent="";};
+window.addEventListener("resize",()=>{if(visible)size();});
+window.__initGlobe=function(){stats();};
 document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>{
   document.querySelectorAll("#tabs button").forEach(x=>x.classList.toggle("active",x===b));
   const g=b.dataset.t==="globe";
